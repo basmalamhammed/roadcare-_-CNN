@@ -7,3 +7,4 @@ uploads/
 ai/raw_data/
 ai/data/
 ai/models/
+*.zip
