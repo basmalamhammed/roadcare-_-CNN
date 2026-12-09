@@ -1,0 +1,6 @@
+tensorflow
+pillow
+fastapi
+uvicorn
+python-multipart
+scikit-learn
