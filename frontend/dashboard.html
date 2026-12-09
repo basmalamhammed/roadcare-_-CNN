@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadCare — Dashboard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/static/styles.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body class="page-dashboard">
+
+<header class="topbar">
+  <div class="brand"><span class="brand-mark"></span> RoadCare Dashboard</div>
+
+  <select id="filter" aria-label="Filter by status">
+    <option value="">All statuses</option>
+    <option value="new">new</option>
+    <option value="confirmed">confirmed</option>
+    <option value="in_progress">in progress</option>
+    <option value="resolved">resolved</option>
+    <option value="rejected">rejected</option>
+  </select>
+
+  <div class="stats" id="stats"></div>
+</header>
+
+<div class="layout">
+  <aside class="panel" id="list"></aside>
+  <div id="map"></div>
+</div>
+
+<script>
+const API = "";
+const $ = (id) => document.getElementById(id);
+
+const NEXT = {
+  new: ["confirmed", "rejected"],
+  confirmed: ["in_progress", "rejected"],
+  in_progress: ["resolved"],
+  resolved: [],
+  rejected: []
+};
+
+const COLORS = { high: "#d62828", medium: "#f77f00", low: "#2a9d8f" };
+
+const map = L.map("map").setView([30.7865, 31.0004], 13);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "&copy; OpenStreetMap contributors"
+}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderStats(stats) {
+  const box = $("stats");
+  box.innerHTML = "";
+
+  const total = el("span", "chip");
+  total.append("Total ", el("b", null, String(stats.total)));
+  box.appendChild(total);
+
+  const avg = el("span", "chip");
+  avg.append("Avg resolution ", el("b", null, `${stats.avg_resolution_hours}h`));
+  box.appendChild(avg);
+
+  Object.entries(stats.by_status || {}).forEach(([status, count]) => {
+    if (!count) return;
+    const chip = el("span", "chip");
+    chip.append(`${status.replace("_", " ")} `, el("b", null, String(count)));
+    box.appendChild(chip);
+  });
+}
+
+function renderCard(r) {
+  const card = el("div", "card");
+
+  const top = el("div", "card-top");
+  top.appendChild(el("span", "card-code", r.tracking_code));
+
+  const pill = el("span", "status-pill s-" + r.status, r.status.replace("_", " "));
+  top.appendChild(pill);
+  card.appendChild(top);
+
+  const meta = el("div", "card-meta");
+  meta.appendChild(el("span", "dot dot-" + r.severity));
+  meta.appendChild(el("span", null, r.damage_type));
+  meta.appendChild(el("span", "sep", "·"));
+  meta.appendChild(el("span", null, `${r.severity} severity`));
+  card.appendChild(meta);
+
+  const meta2 = el("div", "card-meta card-meta-2");
+  meta2.appendChild(el("span", null, `priority ${r.priority_score}`));
+  meta2.appendChild(el("span", "sep", "·"));
+  meta2.appendChild(el("span", null, `reported ×${r.reports_count}`));
+  card.appendChild(meta2);
+
+  const actions = el("div", "card-actions");
+  (NEXT[r.status] || []).forEach((next) => {
+    const b = el("button", null, next.replace("_", " "));
+    b.type = "button";
+    b.onclick = (e) => {
+      e.stopPropagation();
+      setStatus(r.id, next);
+    };
+    actions.appendChild(b);
+  });
+  if (actions.children.length) card.appendChild(actions);
+
+  card.onclick = () => {
+    map.setView([r.lat, r.lng], 17);
+    markerLookup[r.id].openPopup();
+  };
+
+  return card;
+}
+
+const markerLookup = {};
+
+function renderEmpty(message, isError) {
+  $("list").innerHTML = "";
+  const box = el("div", isError ? "error" : "empty", message);
+  $("list").appendChild(box);
+}
+
+async function setStatus(id, status) {
+  try {
+    const r = await fetch(`${API}/reports/${id}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status })
+    });
+    if (!r.ok) throw new Error("status update failed");
+  } catch (e) {
+    renderEmpty("Could not update that report. Check the server and try again.", true);
+    return;
+  }
+  load();
+}
+
+async function load() {
+  const filter = $("filter").value;
+
+  let reports, stats;
+  try {
+    const responses = await Promise.all([
+      fetch(`${API}/reports${filter ? "?status=" + encodeURIComponent(filter) : ""}`),
+      fetch(`${API}/stats`)
+    ]);
+    if (!responses[0].ok || !responses[1].ok) throw new Error("bad response");
+    reports = await responses[0].json();
+    stats = await responses[1].json();
+  } catch (e) {
+    renderEmpty("Cannot reach the server. Is the API running on " + API + "?", true);
+    return;
+  }
+
+  renderStats(stats);
+
+  layer.clearLayers();
+  $("list").innerHTML = "";
+
+  if (!reports.length) {
+    renderEmpty(filter ? "No reports with this status." : "No reports yet.");
+    return;
+  }
+
+  reports.forEach((r) => {
+    const marker = L.circleMarker([r.lat, r.lng], {
+      radius: 9,
+      color: COLORS[r.severity] || "#1d4d7a",
+      weight: 2,
+      fillColor: COLORS[r.severity] || "#1d4d7a",
+      fillOpacity: 0.75
+    }).addTo(layer);
+
+    marker.bindPopup(
+      `<b>${r.tracking_code}</b><br>${r.damage_type} (${r.status.replace("_", " ")})` +
+      `<br><img src="${API}${r.image_url}" width="170" alt="">`
+    );
+
+    markerLookup[r.id] = marker;
+    $("list").appendChild(renderCard(r));
+  });
+}
+
+$("filter").onchange = load;
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>
